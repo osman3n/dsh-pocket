@@ -20,6 +20,8 @@
 
 > Put **DeepSeek Harness in your pocket**: one package, one settings tab — scan a QR code and your phone shows exactly what's on your computer screen, live, from anywhere.
 
+> **Personal fork note**: this is `osman3n/dsh-pocket`, based on upstream v2.13.4 with a new **private fixed-hostname mode for Tailscale** (see below). The original upstream project is [shaobeichen/dsh-pocket](https://github.com/shaobeichen/dsh-pocket).
+
 <p align="center">
   ⭐ A Star would make the author's day &nbsp;·&nbsp; <a href="https://github.com/shaobeichen/dsh-pocket">Here, take one</a>
 </p>
@@ -48,6 +50,7 @@ What it looks like — the phone shows the exact same UI as your computer, live:
 | 🚪 LAN switch                | **Turn LAN access off/on with one click** in Settings (a confirmation dialog shows each time): off kills the LAN QR code and link instantly; public access is unaffected                                                                                                          |
 | 🌐 Public QR (from anywhere) | Click "Enable anywhere" → cloudflared tunnel → scan the public QR over 4G / any network                                                                                                                                                                                           |
 | 🏷️ Fixed public hostname     | Optional "**Named tunnel**" mode: paste a Cloudflare Tunnel Token + your own domain — the public address stays **fixed across restarts** (see below)                                                                                                                              |
+| 🦎 Private fixed hostname    | New in this fork: choose "**Tailscale (private)**", enter this machine's MagicDNS name, and enable. Tailscale Serve provides a fixed HTTPS URL + QR reachable only by devices on the same tailnet — **no Cloudflare, no token, no Funnel**, and the access PIN is still required |
 | 🔐 Access PIN                | Public links use an **8-digit random PIN** by default (rotated on every tunnel start; **customizable to a fixed PIN** — custom PINs are not rotated); LAN has its own separate **8-digit random PIN** (on by default; switchable off in Settings — then LAN scans connect directly) |
 | 🔑 Custom PINs               | Both the public and LAN PINs can be **set to a fixed 8–64-character PIN using letters and digits in Settings** (custom PINs are never auto-rotated)                                                                                                                               |
 | 🧘 Session persistence       | Enter the PIN once and you're set for a long time (login is tied to the computer's dsh web process: as long as it stays up, the phone won't ask again; **after a dsh web restart/update, enter it once more**)                                                                    |
@@ -111,6 +114,23 @@ The default "quick tunnel" gets a new random URL on every restart. For a **fixed
 4. Click "Enable anywhere" → the public address is now your own hostname and **survives restarts**
 
 Note: in named-tunnel mode the public PIN is **not auto-rotated** (the address is fixed, so the PIN stays the same across restarts) — manage it proactively with a custom PIN. The Tunnel Token is stored locally only (`$DSH_HOME/dsh-pocket/settings.json`, readable by your user only) and is never echoed back in the UI.
+
+### Private fixed hostname with Tailscale (new in this fork, no Cloudflare required)
+
+If both your computer and phone are on the same Tailscale tailnet and you want DSH Pocket's "Phone access" panel to show a **fixed HTTPS QR code** without exposing DSH to the public internet, use the new "Tailscale private" mode:
+
+1. Install [Tailscale](https://tailscale.com/download) on both devices and sign in to the same tailnet. In the tailnet's DNS settings, enable **MagicDNS** and **HTTPS Certificates**. Check that `tailscale status` shows this machine online and that its MagicDNS name (for example `my-pc.tailxxxx.ts.net`) is eligible for HTTPS certificates.
+2. Open DSH → Settings → Phone access → **Access mode** → **Tailscale (private)**, enter this machine's MagicDNS name (hostname only; no `https://` or path), and save.
+3. Click **Enable Tailscale access**, read and accept the confirmation. Pocket runs the local Tailscale CLI command `tailscale serve --bg --yes --https=443 http://127.0.0.1:<proxy-port>`, verifies by reading the Serve configuration that the mapping belongs to this Pocket instance, and then displays the QR for the fixed `https://<your-magicdns-name>` URL.
+4. Keep Tailscale connected on your phone, scan the QR or open the fixed HTTPS URL, and enter the access PIN shown under Phone access. The URL stays the same; after a DSH restart Pocket automatically restores the Tailscale mapping that was enabled.
+
+Scope and security:
+
+- **Tailnet-only**: this mode configures Tailscale Serve only. It does not enable Funnel and does not need `cloudflared`, a Cloudflare account, a Tunnel Token, or your own public domain. Only devices that can reach your tailnet (subject to your tailnet ACLs) can open the sign-in page, and Pocket's access PIN is still mandatory. Do not treat your tailnet or the fixed URL as an anonymous public endpoint.
+- **Fixed URL, fixed PIN**: restarts keep the same address, and Pocket does not rotate the PIN the way it does for temporary public tunnels. You can customize the PIN or disable Tailscale access in Settings. The QR contains only the fixed HTTPS URL — no PIN or session credential.
+- **No hijacking existing mappings**: if port 443 already has another Serve handler, Funnel, or different target, enabling fails with an error instead of overwriting it. Stopping removes only a handler targeting this machine's Pocket proxy and leaves an externally changed mapping alone.
+- **CLI discovery**: Tailscale must be installed and signed in, and `tailscale` must be discoverable (the usual Windows installation path is detected automatically). Set `DSH_POCKET_TAILSCALE_BIN` to override the executable path. The node must be online and its certificate domains must include the entered hostname; otherwise the panel reports a specific error.
+- **Turning Pocket off**: using the panel's stop/disable control removes the Pocket-owned Serve mapping. Terminating the whole DSH process directly does not uninstall the mapping; the tailnet HTTPS entry may remain pointed at the then-stopped proxy until DSH and Pocket start again and restore it.
 
 ## ⚠️ Security (read first)
 
@@ -198,6 +218,7 @@ Such tools take over all traffic and often cut cloudflared's tunnel-edge connect
 | `lib/index.js`       | Plugin entry: auto-start proxy + register RPC + access-PIN management (public: 8 digits rotated per tunnel start; LAN: separate 8 digits, manually refreshable / switchable) + LAN access switch + DSH Desktop detection     |
 | `lib/settings.mjs`   | Settings persistence: LAN access switch (on by default) + LAN-PIN switch (on by default) stored in `$DSH_HOME/dsh-pocket/settings.json`                                                                                      |
 | `lib/service.mjs`    | Service: proxy lifecycle (port auto-fallback), public tunnel (auto-restore), status snapshot (with QR data URLs)                                                                                                             |
+| `lib/tailscale.mjs`  | New in this fork: validates Tailscale status and Serve ownership, starts/stops the tailnet-only fixed HTTPS reverse proxy                                                                                                     |
 | `lib/proxy.mjs`      | Header-rewriting reverse proxy: Host/Origin → loopback, HTTP + WebSocket passthrough + polyfill injection + gzip/brotli compression + per-host token auth (public always; LAN per switch) + blocks LAN Hosts when LAN is off |
 | `lib/tunnel.mjs`     | cloudflared: multi-mirror download (Tsinghua first) / adaptive parallel / start / parse public URL (HTTP/2)                                                                                                                  |
 | `lib/web-rpc.js`     | Loopback RPC: `status` / `tunnel.start` / `tunnel.stop` / `lan.setEnabled` / `version` / `update` / `restart`                                                                                                                |

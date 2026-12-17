@@ -141,9 +141,11 @@ test('隧道模式（issue #66）：默认 quick，可切 named/quick，非法�
   assert.equal(tunnelMode(), 'quick', '默认快速隧道');
   assert.equal(setTunnelMode('named'), 'named', '切换命名隧道');
   assert.equal(tunnelMode(), 'named', '命名模式持久化');
+  assert.equal(setTunnelMode('tailscale'), 'tailscale', '切换 Tailscale 固定域名');
+  assert.equal(tunnelMode(), 'tailscale', 'Tailscale 模式持久化');
   assert.equal(setTunnelMode('quick'), 'quick', '切回快速隧道');
   assert.equal(tunnelMode(), 'quick', '快速模式持久化');
-  assert.throws(() => setTunnelMode('other'), /quick 或 named/, '非法模式拒绝');
+  assert.throws(() => setTunnelMode('other'), /quick、named 或 tailscale/, '非法模式拒绝');
 }));
 
 test('Tunnel Token（issue #66）：设置/清除持久化；过短/非法字符拒绝', () => withHome(async () => {

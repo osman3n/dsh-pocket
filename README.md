@@ -20,6 +20,8 @@
 
 > 把 **DeepSeek Harness 装进你的口袋**：一个包、一个设置页，手机扫二维码就实时看到电脑上的同一个界面——人在外面也能用。
 
+> **个人 fork 说明**：本仓库是 `osman3n/dsh-pocket`，基于上游 v2.13.4 新增了 **Tailscale 私有固定域名**模式（见下文）。上游原版见 [shaobeichen/dsh-pocket](https://github.com/shaobeichen/dsh-pocket)。
+
 <p align="center">
   ⭐ 顺手留颗 Star，作者能高兴一整天 &nbsp;·&nbsp; <a href="https://github.com/shaobeichen/dsh-pocket">行，给你一颗 Star</a>
 </p>
@@ -48,6 +50,7 @@ DSH Pocket 就是干这个的：**装上它，手机扫个码，就能实时看�
 | 🚪 局域网开关           | 设置页可**一键关闭/开启局域网访问**（切换时弹窗提醒）：关闭后局域网二维码/链接立即失效，仅公网可用                                                                                 |
 | 🌐 公网扫码（人在外面） | 点「开启公网访问」→ cloudflared 隧道 → 出公网二维码，4G/任何网络都能访问                                                                                                           |
 | 🏷️ 公网固定域名         | 可选「**命名隧道**」模式：填 Cloudflare Tunnel Token + 自己的域名，公网地址**固定不变**（重启不再变；见下方说明）                                                                  |
+| 🦎 Tailscale 私有固定域名 | 本 fork 新增：选「**Tailscale 私有**」，填本机 MagicDNS 域名后一键开启；通过 Tailscale Serve 提供仅同一 tailnet 可达的固定 HTTPS 地址与二维码，**不用 Cloudflare、不用 Token、不使用 Funnel**，访问仍需 PIN |
 | 🔐 访问密码             | 公网链接默认使用 **8 位随机密码**（每次开启公网自动换新；**可自定义固定密码**——自定义后不再换新）；局域网有独立的默认 **8 位随机密码**（默认开启，设置页可**一键关闭**——关闭后局域网扫码直连） |
 | 🔑 自定义密码           | 公网/局域网密码都可在设置页**设成自己固定的 8–64 位密码（英文字母大小写或数字）**（自定义后公网不再自动换新）                                                                         |
 | 🧘 会话保持             | 手机输一次密码后**长期免输**（登录状态绑定电脑上的 dsh web 进程：只要它不重启，手机不用再输；**dsh web 重启/更新后需重新输入一次**）                                               |
@@ -111,6 +114,23 @@ npx @deepseek-ai/dsh web
 4. 点「开启公网访问」→ 公网地址固定为你的域名，**重启不再变化**
 
 注意：命名隧道模式下公网密码**不自动轮换**（地址固定，重启后密码不变），建议配合「自定义密码」主动管理；Tunnel Token 只存本机（`$DSH_HOME/dsh-pocket/settings.json`，仅本机可读），设置页不回显。
+
+### Tailscale 私有固定域名（本 fork 新增，无需 Cloudflare）
+
+如果手机和电脑都在同一个 Tailscale tailnet，想让 DSH Pocket 的「Phone access」直接显示**固定不变的 HTTPS 二维码**，并且不把 DSH 暴露到公网，可用新增的「Tailscale 私有」模式：
+
+1. 在电脑和手机上安装 [Tailscale](https://tailscale.com/download)，登录同一个 tailnet；在 tailnet 的 DNS 设置中启用 **MagicDNS** 和 **HTTPS Certificates**。确认 `tailscale status` 显示本机在线，且本机 MagicDNS 名称（例如 `my-pc.tailxxxx.ts.net`）具备 HTTPS 证书能力。
+2. 打开 DSH → 设置 → 手机访问（Phone access）→「访问模式」点「**Tailscale 私有**」，填写本机 MagicDNS 名称（只填主机名，不带 `https://` 和路径），保存。
+3. 点「**开启 Tailscale 访问**」，阅读并勾选确认。Pocket 会调用本机 Tailscale CLI 的 `tailscale serve --bg --yes --https=443 http://127.0.0.1:<代理端口>`，回读确认映射归属本机后，显示 `https://<你的 MagicDNS 名称>` 对应的固定二维码。
+4. 手机保持 Tailscale 连接，用相机或 Tailscale 扫码打开该固定 HTTPS 地址，再输入设置页「手机访问」显示的访问 PIN。之后看 DSH 时不用换地址；DSH 重启后 Pocket 会自动恢复之前开启的 Tailscale 映射。
+
+说明与安全边界：
+
+- **仅 tailnet 内可达**：本模式只配置 Tailscale Serve，不启用 Funnel，不需要 `cloudflared`、Cloudflare 账号、Tunnel Token 或自定义公网域名。能连上你 tailnet 的设备（以及你 tailnet 的访问控制策略允许的来源）才可能打开登录页；登录仍强制要求 Pocket 的访问 PIN。不要把你的 tailnet 或固定链接当作公网匿名入口。
+- **固定地址、固定 PIN**：Tailscale 模式下重启不换地址，Pocket 也不会像临时公网模式那样轮换 PIN；可在设置页自定义 PIN 或停用访问。二维码只包含固定 HTTPS 地址，不包含 PIN 或登录会话。
+- **不抢占别人的映射**：如果 443 端口已有其他 Serve 配置、Funnel 或其他目标，开启会报错而不会覆盖。停止时只移除目标为本机 Pocket 代理的映射；外部已改走其他映射时不会删除。
+- **CLI 定位**：需要本机安装并登录 Tailscale，且命令行可找到 `tailscale`（Windows 会自动探测默认安装路径）。也可用环境变量 `DSH_POCKET_TAILSCALE_BIN` 指定可执行文件路径。Tailscale 节点必须在线且证书能力包含填写的域名，否则会给出明确错误。
+- **关闭 Pocket 时**：用设置页的停止/关闭按钮会清理该 Serve 映射；直接结束整个 DSH 进程不会卸载映射，Tailscale 的 443 入口可能仍指向当时未运行的 Pocket 代理，重新启动 DSH 后会恢复。
 
 ## ⚠️ 安全（必读）
 
@@ -206,6 +226,7 @@ npx @deepseek-ai/dsh web
 | `lib/index.js`       | 插件入口：自动起代理 + 注册 RPC + 访问密码管理（公网 8 位每次开启变新；局域网独立 8 位可手动刷新/开关）+ 局域网访问总开关 + 桌面端环境适配                                         |
 | `lib/settings.mjs`   | 设置持久化：局域网访问总开关（默认开启）+ 局域网密码开关（默认开启）存 `$DSH_HOME/dsh-pocket/settings.json`                                                                        |
 | `lib/service.mjs`    | 服务：代理生命周期（端口自适应）、公网隧道（自动恢复 + 就绪度自愈）、状态快照（含二维码/健康度）                                                                                   |
+| `lib/tailscale.mjs`  | 本 fork 新增：校验 Tailscale 状态与 Serve 归属，开启/关闭仅 tailnet 可达的固定 HTTPS 反向代理                                                                                    |
 | `lib/proxy.mjs`      | 改头反向代理：Host/Origin → loopback，HTTP + WebSocket 透传 + polyfill 注入 + gzip/brotli 压缩 + 按 Host 区分的访问令牌认证（公网必验；局域网按开关）+ 局域网关闭时拦截局域网 Host |
 | `lib/tunnel.mjs`     | cloudflared：多镜像源下载（清华优先）/自适应多线程/启动/解析公网 URL（HTTP/2）/metrics 就绪探活                                                                                   |
 | `lib/web-rpc.js`     | loopback RPC：`status` / `tunnel.start` / `tunnel.stop` / `lan.setEnabled` / `version` / `update` / `restart`                                                                      |

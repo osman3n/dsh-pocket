@@ -204,6 +204,10 @@ function PocketSettingsTab({ rpcCall, t }) {
       setTunnelState({ phase: 'error', detail: t('namedNeedCfg'), startedAt: null });
       return;
     }
+    if (cfg?.mode === 'tailscale' && !cfg.hostname) {
+      setTunnelState({ phase: 'error', detail: t('tailscaleNeedHost'), startedAt: null });
+      return;
+    }
     setBusy(true);
     setError(null);
     setTunnelState({ phase: 'starting', detail: '正在开启…', startedAt: Date.now() });
@@ -235,22 +239,45 @@ function PocketSettingsTab({ rpcCall, t }) {
     try { setStatus(await call(POCKET_ENDPOINTS.tunnelStop, {})); } catch { /* 忽略 */ }
   };
 
-  // 公网模式（issue #66）：随机域名（默认零配置）/ 固定域名（Cloudflare 命名隧道 + Tunnel Token）
-  // tunnelCfg：编辑态 { hostname, token, err } | null；token 输入留空 = 保持已存的 Token 不变
+  // 访问模式：临时公网（随机 URL）/ Cloudflare 固定域名 / Tailscale 私有固定域名。
+  // tunnelCfg：编辑态 { kind: 'named' | 'tailscale', hostname, token?, err } | null。
+  // 同一时间只能运行一种隧道；保存新模式前先停掉当前隧道，避免旧地址配新模式显示。
   const [tunnelCfg, setTunnelCfg] = useState(null);
-  const switchToQuick = async () => {
-    try { setStatus(await call(POCKET_ENDPOINTS.tunnelSetConfig, { mode: 'quick' })); } catch (err) { setError(err.message); }
-  };
-  const saveNamedTunnel = async () => {
+  const applyTunnelConfig = async (payload) => {
+    setBusy(true);
+    setError(null);
     try {
-      setStatus(await call(POCKET_ENDPOINTS.tunnelSetConfig, {
-        mode: 'named',
-        hostname: tunnelCfg?.hostname ?? '',
-        token: tunnelCfg?.token || undefined, // 留空不覆盖已存 Token
-      }));
+      if (status?.tunnelRunning || status?.tunnelUrl) {
+        const stopped = await call(POCKET_ENDPOINTS.tunnelStop, {});
+        setStatus(stopped);
+        if (stopped?.tunnelState) setTunnelState(stopped.tunnelState);
+      }
+      setStatus(await call(POCKET_ENDPOINTS.tunnelSetConfig, payload));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const switchToQuick = async () => {
+    try {
+      await applyTunnelConfig({ mode: 'quick' });
+      setTunnelCfg(null);
+    } catch (err) { setError(err.message); }
+  };
+  const saveTunnelConfig = async () => {
+    const kind = tunnelCfg?.kind === 'tailscale' ? 'tailscale' : 'named';
+    const hostname = tunnelCfg?.hostname ?? '';
+    if (kind === 'tailscale' && !hostname.trim()) {
+      setTunnelCfg((c) => (c ? { ...c, err: t('tailscaleNeedHost') } : c));
+      return;
+    }
+    try {
+      // Tailscale 不使用 Tunnel Token；切换过去时顺手清掉旧的 Cloudflare 凭据。
+      await applyTunnelConfig(kind === 'tailscale'
+        ? { mode: 'tailscale', hostname, token: '' }
+        : { mode: 'named', hostname, token: tunnelCfg?.token || undefined }); // 留空不覆盖已存 Token
       setTunnelCfg(null);
     } catch (err) {
-      setTunnelCfg((c) => ({ ...c, err: err.message }));
+      setTunnelCfg((c) => (c ? { ...c, err: err.message } : c));
     }
   };
 
@@ -374,11 +401,21 @@ function PocketSettingsTab({ rpcCall, t }) {
   const tunnelRestarting = tunnelPhase === 'restarting';
   const tunnelStateDetail = tunnelState?.detail ?? '';
   const tunnelStateStarted = tunnelState?.startedAt ?? null;
-  // 公网模式视图（issue #66）：{ mode, hostname, tokenSet }
+  // 访问模式视图：{ mode, hostname, tokenSet }
   const tunnelModeView = status?.tunnelConfig ?? { mode: 'quick', hostname: '', tokenSet: false };
   const namedMode = tunnelModeView.mode === 'named';
-  // 模式按钮选中态高亮：固定域名模式本身，或正在编辑固定域名配置，都视为「选中」
-  const namedActive = namedMode || tunnelCfg !== null;
+  const tailscaleMode = tunnelModeView.mode === 'tailscale';
+  // 编辑时高亮正在编辑的目标模式；未编辑时高亮已保存模式。
+  const editingKind = tunnelCfg?.kind ?? null;
+  const namedActive = editingKind ? editingKind === 'named' : namedMode;
+  const tailscaleActive = editingKind ? editingKind === 'tailscale' : tailscaleMode;
+  const quickActive = editingKind === null && !namedMode && !tailscaleMode;
+  const openNamedEditor = () => setTunnelCfg(
+    editingKind === 'named' ? null : { kind: 'named', hostname: tunnelModeView.hostname ?? '', token: '', err: null },
+  );
+  const openTailscaleEditor = () => setTunnelCfg(
+    editingKind === 'tailscale' ? null : { kind: 'tailscale', hostname: tunnelModeView.hostname ?? '', err: null },
+  );
   // 后端错误消息统一为「中文 | English」混排；按当前界面语言只显示对应一半
   const errText = (msg) => {
     const s = String(msg ?? '');
@@ -528,25 +565,29 @@ function PocketSettingsTab({ rpcCall, t }) {
           : h('div', { style: styles.muted }, t('lanStarting'))),
     ),
 
-    // 公网：地址模式在状态加载后可编辑；二维码和访问密码只在隧道开启后显示。
+    // 访问入口：临时公网 / Cloudflare 固定域名 / Tailscale 私有固定域名。
+    // 地址模式在状态加载后可编辑；二维码和访问密码只在隧道开启后显示。
     h('div', { style: styles.block },
       h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
-        h('span', { style: { fontWeight: 600, fontSize: 13 } }, t('wanAccess')),
+        h('span', { style: { fontWeight: 600, fontSize: 13 } }, t(tailscaleMode ? 'tailscaleAccess' : 'wanAccess')),
         tunnelUrl
-          ? h('button', { style: { ...styles.btn, height: 28, padding: '0 12px', fontSize: 12, color: 'var(--dsw-alias-state-error-primary,#dc2626)' }, onClick: stopTunnel }, t('stopTunnel'))
+          ? h('button', { style: { ...styles.btn, height: 28, padding: '0 12px', fontSize: 12, color: 'var(--dsw-alias-state-error-primary,#dc2626)' }, onClick: stopTunnel }, t(tailscaleMode ? 'tailscaleStop' : 'stopTunnel'))
           // 自动重连中：旧地址已失效（tunnelUrl 为空），给一个「停止重连」出口——
           // 否则用户只能干等最多 healthMaxRestarts 轮退避重建，无法取消。
           : tunnelRestarting
             ? h('button', { style: { ...styles.btn, height: 28, padding: '0 12px', fontSize: 12, color: 'var(--dsw-alias-state-error-primary,#dc2626)' }, onClick: stopTunnel }, t('stopReconnect'))
-            : h('button', { style: { ...styles.primary, height: 28, padding: '0 14px', fontSize: 12 }, onClick: startTunnel, disabled: busy || tunnelStarting },
-              busy || tunnelStarting ? t('opening') : t('enable')),
+            // 正在编辑地址模式时先保存，避免界面高亮新模式、后台却启动旧模式。
+            : h('button', { style: { ...styles.primary, height: 28, padding: '0 14px', fontSize: 12 }, onClick: startTunnel, disabled: busy || tunnelStarting || tunnelCfg !== null },
+              busy || tunnelStarting ? t(tailscaleMode ? 'tailscaleEnabling' : 'opening') : t(tailscaleMode ? 'tailscaleEnable' : 'enable')),
       ),
       tunnelRestarting
         ? h('div', { style: { marginTop: 8, fontSize: 12, color: 'var(--dsw-alias-state-warn-primary,#b45309)' } },
           errText(tunnelStateDetail) || t('reconnecting'))
         : tunnelStarting
         ? h('div', { style: { marginTop: 8, fontSize: 12, color: 'var(--dsw-alias-label-secondary,#6b7280)' } },
-          tunnelPhase === 'downloading'
+          tailscaleMode
+            ? t('tailscaleConnecting')
+            : tunnelPhase === 'downloading'
             ? fmt(t, 'downloading', { s: elapsed(tunnelStateStarted) })
             : fmt(t, 'connecting', { s: elapsed(tunnelStateStarted), suffix: elapsed(tunnelStateStarted) > 30 ? t('slowHint') : '' }))
         : tunnelPhase === 'error'
@@ -555,54 +596,70 @@ function PocketSettingsTab({ rpcCall, t }) {
           : (!tunnelUrl && !isDesktop ? h('div', { style: { ...styles.muted, marginTop: 8 } }, t('wanOffHint')) : null),
       status
         ? h('div', null,
-          tunnelUrl ? qrArea(status.tunnelQr, tunnelUrl, namedMode ? t('namedRunningHint') : t('wanHint'), t('qrFailed')) : null,
-          // 防钓鱼 / 别收藏（issue #82）：公网链接仅本次有效、勿收藏提示
-          tunnelUrl ? h('div', { style: { marginTop: 8, fontSize: 12, lineHeight: 1.5, borderLeft: '4px solid var(--dsw-alias-state-warn-primary,#b45309)', background: 'var(--dsw-alias-bg-layer-2,#f3f4f6)', borderRadius: 8, padding: '8px 10px' } }, t('wanEphemeralWarn')) : null,
-          // 地址模式行（随机/固定；固定域名选中或编辑时高亮）
+          tunnelUrl ? qrArea(status.tunnelQr, tunnelUrl,
+            tailscaleMode ? t('tailscaleRunningHint') : namedMode ? t('namedRunningHint') : t('wanHint'), t('qrFailed')) : null,
+          // 防钓鱼 / 别收藏（issue #82）：仅临时随机公网链接会失效并被复用。
+          tunnelUrl && !namedMode && !tailscaleMode ? h('div', { style: { marginTop: 8, fontSize: 12, lineHeight: 1.5, borderLeft: '4px solid var(--dsw-alias-state-warn-primary,#b45309)', background: 'var(--dsw-alias-bg-layer-2,#f3f4f6)', borderRadius: 8, padding: '8px 10px' } }, t('wanEphemeralWarn')) : null,
+          // Tailscale Serve 是 tailnet 内的私有 HTTPS 入口，不是公网临时隧道。
+          tunnelUrl && tailscaleMode ? h('div', { style: { marginTop: 8, fontSize: 12, lineHeight: 1.5, borderLeft: '4px solid var(--dsw-alias-brand-primary,#4f6ef7)', background: 'var(--dsw-alias-bg-layer-2,#f3f4f6)', borderRadius: 8, padding: '8px 10px' } }, t('tailscalePrivateNote')) : null,
+          // 地址模式行：临时公网 / Cloudflare 固定域名 / Tailscale 私有域名。
           row(t('modeLabel'),
-            h('span', { style: { display: 'inline-flex', gap: 6 } },
-              h('button', { style: modeBtnStyle(!namedActive), onClick: namedMode ? switchToQuick : (tunnelCfg ? () => setTunnelCfg(null) : undefined) }, t('modeQuick')),
-              h('button', { style: modeBtnStyle(namedActive), onClick: () => setTunnelCfg(tunnelCfg ? null : { hostname: tunnelModeView.hostname ?? '', token: '', err: null }) }, t('modeNamed')),
+            h('span', { style: { display: 'inline-flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 } },
+              h('button', { style: modeBtnStyle(quickActive), disabled: busy, onClick: () => { if (tunnelModeView.mode !== 'quick') switchToQuick(); else if (tunnelCfg) setTunnelCfg(null); } }, t('modeQuick')),
+              h('button', { style: modeBtnStyle(namedActive), disabled: busy, onClick: openNamedEditor }, t('modeNamed')),
+              h('button', { style: modeBtnStyle(tailscaleActive), disabled: busy, onClick: openTailscaleEditor }, t('modeTailscale')),
             ),
             h('div', { style: { marginTop: 6 } },
-              // 刚保存固定域名但当前连接仍是随机域名：需关闭后重新开启才生效
+              // 配置被外部 RPC 改动后，当前连接可能仍是旧模式：提示重新开启。
               namedMode && /trycloudflare\.com/i.test(tunnelUrl ?? '') ? h('div', { style: { ...styles.warn } }, t('namedTakeEffect')) : null,
-              // 固定域名：已保存摘要 + 修改入口（非编辑态）
+              tailscaleMode && tunnelUrl && !tunnelUrl.startsWith(`https://${tunnelModeView.hostname}`) ? h('div', { style: { ...styles.warn } }, t('tailscaleTakeEffect')) : null,
+              // Cloudflare 固定域名：已保存摘要 + 修改入口（非编辑态）
               namedMode && !tunnelCfg ? h('div', { style: { ...styles.muted } },
                 fmt(t, 'namedSummary', { host: tunnelModeView.hostname || '—', token: tunnelModeView.tokenSet ? t('namedTokenSet') : t('namedTokenMissing') }),
-                h('button', { style: { ...styles.btn, height: 26, padding: '0 10px', fontSize: 12, marginLeft: 8 }, onClick: () => setTunnelCfg({ hostname: tunnelModeView.hostname ?? '', token: '', err: null }) }, t('namedEdit')),
+                h('button', { style: { ...styles.btn, height: 26, padding: '0 10px', fontSize: 12, marginLeft: 8 }, onClick: openNamedEditor }, t('namedEdit')),
                 h('div', { style: { ...styles.muted, marginTop: 4 } }, t('namedHow')),
                 !tunnelModeView.tokenSet || !tunnelModeView.hostname ? h('div', { style: { marginTop: 2, color: 'var(--dsw-alias-state-error-primary,#dc2626)' } }, t('namedNeedCfg')) : null,
               ) : null,
-              // 固定域名：编辑表单（域名 + Tunnel Token，Token 留空保持不变）
+              // Tailscale 私有域名：无需 Token，只需本机 MagicDNS 名称（非编辑态）。
+              tailscaleMode && !tunnelCfg ? h('div', { style: { ...styles.muted } },
+                fmt(t, 'tailscaleSummary', { host: tunnelModeView.hostname || '—' }),
+                h('button', { style: { ...styles.btn, height: 26, padding: '0 10px', fontSize: 12, marginLeft: 8 }, onClick: openTailscaleEditor }, t('namedEdit')),
+                h('div', { style: { ...styles.muted, marginTop: 4 } }, t('tailscaleHow')),
+                !tunnelModeView.hostname ? h('div', { style: { marginTop: 2, color: 'var(--dsw-alias-state-error-primary,#dc2626)' } }, t('tailscaleNeedHost')) : null,
+              ) : null,
+              // 模式编辑表单：Cloudflare = 域名 + Token；Tailscale = 仅域名。
               tunnelCfg ? h('div', { style: { marginTop: 6, fontSize: 12, color: 'var(--dsw-alias-label-secondary,#6b7280)', lineHeight: 1.6 } },
                 h('div', null,
-                  t('namedHostnameLabel'),
+                  t(editingKind === 'tailscale' ? 'tailscaleHostLabel' : 'namedHostnameLabel'),
                   h('input', {
-                    style: { margin: '4px 0 0 6px', padding: '4px 8px', fontSize: 13, border: '1px solid var(--dsw-alias-border-l2,#d1d5db)', borderRadius: 6, outline: 'none', width: 200 },
-                    placeholder: 'pocket.example.com',
+                    style: { margin: '4px 0 0 6px', padding: '4px 8px', fontSize: 13, border: '1px solid var(--dsw-alias-border-l2,#d1d5db)', borderRadius: 6, outline: 'none', width: editingKind === 'tailscale' ? 260 : 200 },
+                    placeholder: editingKind === 'tailscale' ? 'my-pc.tailxxxx.ts.net' : 'pocket.example.com',
                     value: tunnelCfg.hostname ?? '',
                     autoFocus: true,
+                    spellCheck: false,
+                    autoCapitalize: 'off',
                     onChange: (e) => setTunnelCfg((c) => ({ ...c, hostname: e.target.value.trim(), err: null })),
-                    onKeyDown: (e) => { if (e.key === 'Enter') saveNamedTunnel(); if (e.key === 'Escape') setTunnelCfg(null); },
+                    onKeyDown: (e) => { if (e.key === 'Enter') saveTunnelConfig(); if (e.key === 'Escape') setTunnelCfg(null); },
                   }),
                 ),
-                h('div', { style: { marginTop: 6 } },
+                editingKind === 'tailscale' ? null : h('div', { style: { marginTop: 6 } },
                   t('namedTokenLabel'),
                   h('input', {
                     style: { margin: '4px 0 0 6px', padding: '4px 8px', fontSize: 13, border: '1px solid var(--dsw-alias-border-l2,#d1d5db)', borderRadius: 6, outline: 'none', width: 240, fontFamily: 'ui-monospace,Menlo,monospace' },
                     type: 'password',
                     value: tunnelCfg.token ?? '',
                     onChange: (e) => setTunnelCfg((c) => ({ ...c, token: e.target.value.trim(), err: null })),
-                    onKeyDown: (e) => { if (e.key === 'Enter') saveNamedTunnel(); if (e.key === 'Escape') setTunnelCfg(null); },
+                    onKeyDown: (e) => { if (e.key === 'Enter') saveTunnelConfig(); if (e.key === 'Escape') setTunnelCfg(null); },
                   }),
                 ),
                 h('div', { style: { marginTop: 6, display: 'flex', gap: 8 } },
-                  h('button', { style: { ...styles.btn, height: 26, padding: '0 10px', fontSize: 12 }, onClick: saveNamedTunnel }, t('save')),
+                  h('button', { style: { ...styles.btn, height: 26, padding: '0 10px', fontSize: 12 }, disabled: busy, onClick: saveTunnelConfig }, t('save')),
                   h('button', { style: { ...styles.btn, height: 26, padding: '0 10px', fontSize: 12 }, onClick: () => setTunnelCfg(null) }, t('cancel')),
                 ),
-                h('div', { style: { ...styles.muted, marginTop: 6 } }, t('namedHow')),
-                h('div', { style: { marginTop: 2, fontSize: 11, color: 'var(--dsw-alias-state-warn-primary,#b45309)', lineHeight: 1.5 } }, t('namedSecurity')),
+                h('div', { style: { ...styles.muted, marginTop: 6 } }, t(editingKind === 'tailscale' ? 'tailscaleHow' : 'namedHow')),
+                editingKind === 'tailscale'
+                  ? h('div', { style: { ...styles.muted, marginTop: 4 } }, t('tailscaleSetupNote'))
+                  : h('div', { style: { marginTop: 2, fontSize: 11, color: 'var(--dsw-alias-state-warn-primary,#b45309)', lineHeight: 1.5 } }, t('namedSecurity')),
                 tunnelCfg.err ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary,#dc2626)', marginTop: 4 } }, errText(tunnelCfg.err)) : null,
               ) : null,
             ),
@@ -618,7 +675,8 @@ function PocketSettingsTab({ rpcCall, t }) {
               h('div', { style: { marginTop: 6 } },
                 customPin?.which === 'public' ? customPinRow('public') : null,
                 status?.publicPinCustom ? h('div', { style: { ...styles.warn } }, t('pinCustomHint')) : null,
-                namedMode ? h('div', { style: { ...styles.warn } }, t('namedSecurity')) : null))
+                namedMode ? h('div', { style: { ...styles.warn } }, t('namedSecurity')) : null,
+                tailscaleMode ? h('div', { style: { ...styles.warn } }, t('tailscaleSecurity')) : null))
             : null,
         )
         : null,
@@ -672,14 +730,14 @@ function PocketSettingsTab({ rpcCall, t }) {
       ),
     ) : null,
 
-    // 安全免责声明弹框（issue #31）：每次开启公网访问前确认
+    // 开启前确认：公网隧道使用安全免责声明；Tailscale 说明私有边界与 PIN 责任。
     disclaimerOpen ? h('div', { style: { position: 'fixed', inset: 0, zIndex: 10000, background: 'rgba(0,0,0,.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 } },
       h('div', { style: { background: 'var(--dsw-alias-bg-layer-1,#fff)', borderRadius: 12, maxWidth: 420, width: '100%', padding: '20px 22px', boxShadow: '0 8px 32px rgba(0,0,0,.18)' } },
-        h('div', { style: { fontWeight: 600, fontSize: 15, color: 'var(--dsw-alias-state-warn-primary,#b45309)', marginBottom: 10 } }, t('disclaimerTitle')),
-        h('div', { style: { fontSize: 13, lineHeight: 1.7, color: 'var(--dsw-alias-label-primary,inherit)' } }, t('disclaimerBody')),
+        h('div', { style: { fontWeight: 600, fontSize: 15, color: tailscaleMode ? 'var(--dsw-alias-brand-primary,#4f6ef7)' : 'var(--dsw-alias-state-warn-primary,#b45309)', marginBottom: 10 } }, t(tailscaleMode ? 'tailscaleDisclaimerTitle' : 'disclaimerTitle')),
+        h('div', { style: { fontSize: 13, lineHeight: 1.7, color: 'var(--dsw-alias-label-primary,inherit)' } }, t(tailscaleMode ? 'tailscaleDisclaimerBody' : 'disclaimerBody')),
         h('label', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 14, fontSize: 13, cursor: 'pointer' } },
           h('input', { type: 'checkbox', checked: disclaimerChecked, onChange: (e) => setDisclaimerChecked(e.target.checked), style: { width: 16, height: 16 } }),
-          t('disclaimerAgree'),
+          t(tailscaleMode ? 'tailscaleDisclaimerAgree' : 'disclaimerAgree'),
         ),
         h('div', { style: { display: 'flex', gap: 8, marginTop: 16 } },
           h('button', { style: { ...styles.btn, flex: 1 }, onClick: () => setDisclaimerOpen(false) }, t('cancel')),
@@ -687,9 +745,9 @@ function PocketSettingsTab({ rpcCall, t }) {
             style: { ...styles.primary, flex: 1, opacity: disclaimerChecked ? 1 : .5 },
             disabled: !disclaimerChecked,
             onClick: confirmDisclaimer,
-          }, t('disclaimerAgree')),
+          }, t(tailscaleMode ? 'tailscaleDisclaimerAgree' : 'disclaimerAgree')),
         ),
-        !disclaimerChecked ? h('div', { style: { marginTop: 8, fontSize: 12, color: 'var(--dsw-alias-state-error-primary,#dc2626)' } }, t('disclaimerHint')) : null,
+        !disclaimerChecked ? h('div', { style: { marginTop: 8, fontSize: 12, color: 'var(--dsw-alias-state-error-primary,#dc2626)' } }, t(tailscaleMode ? 'tailscaleDisclaimerHint' : 'disclaimerHint')) : null,
       ),
     ) : null,
 
