@@ -111,6 +111,28 @@ test('直接挂 webServer：不走 rpc.handle（rpc.handle 抛错也照常 mount
   } finally { await env.stop(); }
 });
 
+test('tunnel.setConfig forwards the Tailscale public Funnel flag to the host settings owner', async () => {
+  const calls = [];
+  const env = await setup({
+    opts: {
+      setTunnelConfig: (cfg) => calls.push(cfg),
+      getTunnelConfig: () => ({ mode: 'tailscale', hostname: 'my-pc.tail.test.ts.net', tokenSet: false, funnel: true }),
+    },
+  });
+  try {
+    const res = await postJson(env.port, `${POCKET_RPC_CHANNEL}/${POCKET_ENDPOINTS.tunnelSetConfig}`, {
+      rpcId: 'public-tailscale',
+      method: POCKET_ENDPOINTS.tunnelSetConfig,
+      payload: { mode: 'tailscale', hostname: 'my-pc.tail.test.ts.net', funnel: true },
+    });
+    assert.equal(res.status, 200);
+    const body = JSON.parse(res.body);
+    assert.equal(body.result.ok, true);
+    assert.deepEqual(calls, [{ mode: 'tailscale', hostname: 'my-pc.tail.test.ts.net', token: undefined, funnel: true }]);
+    assert.equal(body.result.value.tunnelConfig.funnel, true);
+  } finally { await env.stop(); }
+});
+
 test('认证门：requestRejection 返回 401 → 401 unauthorized', async () => {
   const env = await setup({ requestRejection: () => 401 });
   try {

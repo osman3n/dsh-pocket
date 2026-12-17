@@ -249,6 +249,7 @@ test('service starts public Tailscale Funnel without Cloudflare, preserves PIN, 
     assert.equal(status.tunnelConfig.mode, 'tailscale');
     assert.equal(status.tunnelConfig.funnel, true);
     assert.equal(status.tunnelState.phase, 'ready');
+    assert.match(status.tunnelState.detail, /ready|就绪/);
     const marker = join(home, 'dsh-pocket', 'tunnel-auto.json');
     assert.match(await waitForMarker(marker), /"at"\s*:/);
 
